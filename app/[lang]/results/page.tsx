@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ArrowRight } from "lucide-react";
 import SchemeCard from "@/components/SchemeCard";
@@ -54,6 +54,13 @@ export default function ResultsPage() {
     consumed.current = true;
     setPending(takePendingResults());
   }, []);
+
+  // The button that had focus disappears with the last question. Focus the heading, as each
+  // question does, so a screen reader reads it out and carries on from there.
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (pending) heading.current?.focus({ preventScroll: true });
+  }, [pending]);
 
   // Nothing has been read yet (first paint, effect not yet run). Render nothing rather
   // than flash the empty-state screen.
@@ -119,7 +126,11 @@ export default function ResultsPage() {
             The page's one h1. Without it the outline started at h2 and a screen-reader user
             landing here had no statement of what the page is before its first group.
           */}
-          <h1 className="font-display text-3xl font-extrabold leading-tight text-text sm:text-4xl">
+          <h1
+            ref={heading}
+            tabIndex={-1}
+            className="font-display text-3xl font-extrabold leading-tight text-text sm:text-4xl print:shadow-none"
+          >
             {t(langCode, "results.title")}
           </h1>
 

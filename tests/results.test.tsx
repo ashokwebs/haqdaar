@@ -154,6 +154,37 @@ describe("ResultsPage with pending results", () => {
   });
 });
 
+describe("ResultsPage focus", () => {
+  // The button that had focus goes away with the last question. Without this a
+  // screen-reader user is left on <body> and is not told that the results are there.
+  it.each(["en-IN", "ur-IN"])("moves focus to the heading when the results open in %s", async (langCode) => {
+    langRef.current = langCode;
+    setPendingResults({ results: [result], langCode });
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    try {
+      const { rerender } = render(<ResultsPage />);
+      const heading = await screen.findByRole("heading", { level: 1 });
+      expect(document.activeElement).toBe(heading);
+      // The page opens at the top, so moving focus must not scroll it.
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+
+      // Only once: a later render must not pull focus away from what someone is reading.
+      screen.getAllByRole("button")[0].focus();
+      rerender(<ResultsPage />);
+      expect(document.activeElement).not.toBe(heading);
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  it("leaves focus alone when there are no answers to show", async () => {
+    takePendingResults();
+    render(<ResultsPage />);
+    await waitFor(() => expect(screen.getByText(/could not find your answers/i)).toBeDefined());
+    expect(document.activeElement).toBe(document.body);
+  });
+});
+
 describe("ResultsPage unreviewed-language label", () => {
   it("labels an unreviewed language on the results screen too, not only the questionnaire", async () => {
     langRef.current = "ta-IN";

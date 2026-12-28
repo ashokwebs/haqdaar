@@ -19,7 +19,7 @@ import SkipLink from "@/components/SkipLink";
 import MainContent from "@/components/MainContent";
 import SiteFooter from "@/components/SiteFooter";
 import { t } from "@/content/i18n";
-import { APP_NAME, pageHref } from "@/lib/config";
+import { APP_NAME, SITE_URL, pageHref } from "@/lib/config";
 import { getLanguage } from "@/lib/languages";
 import "./globals.css";
 
@@ -171,10 +171,28 @@ export const viewport: Viewport = {
  * the base path included.
  */
 export function siteMetadata(langCode: string, pageTitle?: string): Metadata {
+  const title = pageTitle ? `${pageTitle} | ${APP_NAME}` : APP_NAME;
+  const description = t(langCode, "app.tagline");
   return {
-    title: pageTitle ? `${pageTitle} | ${APP_NAME}` : APP_NAME,
-    description: t(langCode, "app.tagline"),
+    title,
+    description,
     applicationName: APP_NAME,
+    // What WhatsApp and other apps show for a shared link. They need the picture's full address.
+    openGraph: {
+      type: "website",
+      siteName: APP_NAME,
+      title,
+      description,
+      locale: langCode.replace("-", "_"),
+      images: [
+        {
+          url: `${SITE_URL}/share.png`,
+          width: 1200,
+          height: 630,
+          alt: `${APP_NAME}: ${description}`,
+        },
+      ],
+    },
   };
 }
 

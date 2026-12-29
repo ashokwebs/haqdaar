@@ -80,6 +80,27 @@ describe("each page has its own title", () => {
   });
 });
 
+describe("language alternatives for the published questionnaire", () => {
+  const expected = Object.fromEntries([
+    ...LANGUAGES.map(({ code }) => [
+      code,
+      `https://sattiku.github.io/haqdaar/${code}/questions/`,
+    ]),
+    ["x-default", "https://sattiku.github.io/haqdaar/"],
+  ]);
+
+  it.each(LANGUAGES.map(({ code }) => code))("includes all alternatives for %s", async (code) => {
+    const params = Promise.resolve({ lang: code });
+    expect((await questionsMetadata({ params })).alternates?.languages).toEqual(expected);
+    expect((await resultsMetadata({ params })).alternates).toBeUndefined();
+    expect((await generateMetadata({ params })).alternates).toBeUndefined();
+  });
+
+  it("does not put questionnaire alternatives on the picker", () => {
+    expect(homeMetadata.alternates).toBeUndefined();
+  });
+});
+
 describe("what a shared link shows", () => {
   const picture = "https://sattiku.github.io/haqdaar/share.png";
 

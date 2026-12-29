@@ -214,8 +214,8 @@ export default function SiteLayout({
   return (
     <html
       lang={getLanguage(langCode).code}
-      // Leave room for the sticky header, including its second line at sm and up.
-      className={`${SCRIPT_FONT_VARIABLES} h-full scroll-pt-28 antialiased sm:scroll-pt-36`}
+      // Leave room for the sticky header above and the keyboard focus ring below.
+      className={`${SCRIPT_FONT_VARIABLES} h-full scroll-pt-28 scroll-pb-2 antialiased sm:scroll-pt-36`}
       // The pre-paint script below adds `data-theme` to this element before
       // React hydrates. Expected, and scoped to this element's own attributes only.
       suppressHydrationWarning

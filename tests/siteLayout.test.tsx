@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { renderToStaticMarkup } from "react-dom/server";
 import { hydrateRoot } from "react-dom/client";
 import { act } from "@testing-library/react";
@@ -260,5 +261,86 @@ describe("content security policy", () => {
   });
   it("is only added for the production build", () => {
     expect(source).toMatch(/process\.env\.NODE_ENV === "production"/);
+  });
+});
+
+describe("slow-load fallback script", () => {
+  function runFallbackScript(message: { hidden: boolean } | null) {
+    const html = renderToStaticMarkup(HomeLayout({ children: "page" }));
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const scripts = [...doc.head.querySelectorAll("script")];
+    const fallback = scripts.find((s) => s.textContent?.includes("not-loaded"));
+    expect(fallback?.textContent).toBeTruthy();
+
+    let nextId = 1;
+    const timers = new Map<number, { fn: () => void; ms: number }>();
+    const listeners = new Map<string, (() => void)[]>();
+
+    runInNewContext(fallback!.textContent!, {
+      document: {
+        getElementById: (id: string) => (id === "not-loaded" ? message : null),
+      },
+      addEventListener: (event: string, fn: () => void) => {
+        const list = listeners.get(event) ?? [];
+        list.push(fn);
+        listeners.set(event, list);
+      },
+      setTimeout: (fn: () => void, ms: number) => {
+        const id = nextId++;
+        timers.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeout: (id: number) => {
+        timers.delete(id);
+      },
+    });
+
+    const fireLoad = () => {
+      for (const fn of listeners.get("load") ?? []) fn();
+    };
+    const fireTimersAt = (ms: number) => {
+      for (const [id, timer] of [...timers]) {
+        if (timer.ms <= ms) {
+          timers.delete(id);
+          timer.fn();
+        }
+      }
+    };
+
+    return { timers, fireLoad, fireTimersAt };
+  }
+
+  it("shows the message after 60 seconds when the load event never arrives", () => {
+    const message = { hidden: true };
+    const { fireTimersAt } = runFallbackScript(message);
+
+    fireTimersAt(59_999);
+    expect(message.hidden).toBe(true);
+
+    fireTimersAt(60_000);
+    expect(message.hidden).toBe(false);
+  });
+
+  it("still shows the message 5 seconds after load and cancels the 60-second timer", () => {
+    const message = { hidden: true };
+    const { timers, fireLoad, fireTimersAt } = runFallbackScript(message);
+
+    fireLoad();
+    expect([...timers.values()].map((t) => t.ms)).toEqual([5_000]);
+
+    fireTimersAt(4_999);
+    expect(message.hidden).toBe(true);
+
+    fireTimersAt(5_000);
+    expect(message.hidden).toBe(false);
+  });
+
+  it("does nothing if React already removed the message", () => {
+    const { fireLoad, fireTimersAt } = runFallbackScript(null);
+    expect(() => fireTimersAt(60_000)).not.toThrow();
+    expect(() => {
+      fireLoad();
+      fireTimersAt(5_000);
+    }).not.toThrow();
   });
 });

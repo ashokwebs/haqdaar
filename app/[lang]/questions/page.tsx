@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Question from "@/components/Question";
 import { t, type MessageKey } from "@/content/i18n";
@@ -132,27 +132,92 @@ function ChoiceButtons({
   optionsLang,
   selected,
   onSelect,
+  rovingTabIndex = false,
 }: {
   options: { value: string; label: string }[];
   /** Set when the labels are not in the page's language, so a screen reader changes its voice. */
   optionsLang?: string;
   selected: string | undefined;
   onSelect: (value: string) => void;
+  /** Keeps a long list (such as the 36 states) to one Tab stop with arrows, Home, End and letters. */
+  rovingTabIndex?: boolean;
 }) {
+  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  const selectedIndex = options.findIndex((o) => o.value === selected);
+  const activeIndex =
+    focusedIndex !== null && focusedIndex < options.length
+      ? focusedIndex
+      : selectedIndex >= 0
+        ? selectedIndex
+        : 0;
+
+  function moveFocus(nextIndex: number) {
+    setFocusedIndex(nextIndex);
+    buttonRefs.current[nextIndex]?.focus();
+  }
+
+  function handleKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (!rovingTabIndex || options.length === 0) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+    const focusedNow = buttonRefs.current.indexOf(
+      document.activeElement as HTMLButtonElement | null,
+    );
+    const current = focusedNow >= 0 ? focusedNow : activeIndex;
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      moveFocus((current + 1) % options.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      moveFocus((current - 1 + options.length) % options.length);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      moveFocus(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      moveFocus(options.length - 1);
+    } else if (e.key.length === 1 && /\p{L}/u.test(e.key)) {
+      const letter = e.key.toLowerCase();
+      for (let offset = 1; offset <= options.length; offset++) {
+        const idx = (current + offset) % options.length;
+        if (options[idx].label.toLowerCase().startsWith(letter)) {
+          e.preventDefault();
+          moveFocus(idx);
+          break;
+        }
+      }
+    }
+  }
+
   return (
     <div
       className="flex flex-col gap-3"
       role="group"
       aria-labelledby="question-label"
       aria-describedby="question-example"
+      onKeyDown={rovingTabIndex ? handleKeyDown : undefined}
     >
-      {options.map((opt) => (
+      {options.map((opt, i) => (
         <button
           key={opt.value}
+          ref={
+            rovingTabIndex
+              ? (el) => {
+                  buttonRefs.current[i] = el;
+                }
+              : undefined
+          }
           type="button"
+          tabIndex={rovingTabIndex ? (i === activeIndex ? 0 : -1) : undefined}
           data-selected={opt.value === selected}
           aria-pressed={opt.value === selected}
-          onClick={() => onSelect(opt.value)}
+          onFocus={rovingTabIndex ? () => setFocusedIndex(i) : undefined}
+          onClick={() => {
+            if (rovingTabIndex) setFocusedIndex(i);
+            onSelect(opt.value);
+          }}
           className={CHOICE_BUTTON_CLASS}
         >
           <span lang={optionsLang}>{opt.label}</span>
@@ -564,8 +629,10 @@ export default function Questionnaire() {
         >
           <div className="flex max-h-[55vh] scroll-p-1 flex-col gap-3 overflow-y-auto p-1">
             <ChoiceButtons
+              key="stateCode"
               options={INDIAN_STATES.map((s) => ({ value: s.code, label: s.name }))}
               optionsLang="en-IN"
+              rovingTabIndex
               selected={answers.stateCode}
               onSelect={(value) => {
                 setAnswers((prev) => ({ ...prev, stateCode: value }));

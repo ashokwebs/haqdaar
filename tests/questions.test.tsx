@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  act,
   render,
   screen,
   createEvent,
@@ -335,12 +336,12 @@ describe("accessible choice answers", () => {
     const state = screen.getByRole("button", { name: "Kerala" });
     state.scrollIntoView = vi.fn();
     fireEvent.mouseDown(state);
-    state.focus();
+    act(() => state.focus());
     expect(state.scrollIntoView).not.toHaveBeenCalled();
     state.blur();
 
     fireEvent.keyDown(document, { key: "Tab" });
-    state.focus();
+    act(() => state.focus());
     expect(state.scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: "nearest" }));
     expect(state.getAttribute("aria-pressed")).toBe("false");
   });
@@ -375,7 +376,7 @@ describe("accessible choice answers", () => {
     bounds.mockReturnValue(new DOMRect(0, window.innerHeight - 2, 300, 56));
     for (const name of ["Karnataka", "Kerala"]) {
       const state = screen.getByRole("button", { name });
-      state.focus();
+      act(() => state.focus());
       fireEvent.click(state);
       expect(scroll).toHaveBeenCalledWith({ block: "nearest", behavior: "instant" });
       expect(document.activeElement).toBe(state);
@@ -404,6 +405,83 @@ describe("accessible choice answers", () => {
     expect(state.getByRole("button", { name: "Karnataka", pressed: false })).toBeDefined();
     expect(state.getByRole("button", { name: "Kerala", pressed: true })).toBeDefined();
     expect(state.getAllByRole("button", { pressed: true })).toHaveLength(1);
+  });
+
+  it("keeps the state list to one tab stop and moves with arrows, Home, End, and letters", () => {
+    render(<Questionnaire />);
+    answerLeadingNumericSteps();
+    fireEvent.click(screen.getByText("No"));
+    fireEvent.click(screen.getByText("No"));
+
+    const group = screen.getByRole("group", { name: "Which state do you live in?" });
+    const buttons = within(group).getAllByRole("button");
+    expect(buttons).toHaveLength(INDIAN_STATES.length);
+    expect(buttons.filter((b) => b.tabIndex === 0)).toEqual([buttons[0]]);
+    expect(buttons.filter((b) => b.tabIndex === -1)).toHaveLength(INDIAN_STATES.length - 1);
+
+    // Arrow navigation moves focus and the roving tab stop without selecting.
+    act(() => buttons[0].focus());
+    fireEvent.keyDown(group, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(buttons[1]);
+    expect(buttons[1].tabIndex).toBe(0);
+    expect(buttons[0].tabIndex).toBe(-1);
+    expect(buttons[1].getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.keyDown(group, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(buttons[0]);
+    fireEvent.keyDown(group, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(buttons[buttons.length - 1]);
+    fireEvent.keyDown(group, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(buttons[0]);
+
+    // Home and End jump to the edges.
+    fireEvent.keyDown(group, { key: "End" });
+    expect(document.activeElement).toBe(buttons[buttons.length - 1]);
+    fireEvent.keyDown(group, { key: "Home" });
+    expect(document.activeElement).toBe(buttons[0]);
+
+    // Letters jump to the next matching state and wrap around.
+    const karnataka = within(group).getByRole("button", { name: "Karnataka" });
+    const kerala = within(group).getByRole("button", { name: "Kerala" });
+    fireEvent.keyDown(group, { key: "k" });
+    expect(document.activeElement).toBe(karnataka);
+    fireEvent.keyDown(group, { key: "K" });
+    expect(document.activeElement).toBe(kerala);
+    fireEvent.keyDown(group, { key: "k" });
+    expect(document.activeElement).toBe(karnataka);
+    expect(karnataka.tabIndex).toBe(0);
+    expect(within(group).queryByRole("button", { pressed: true })).toBeNull();
+
+    // Browser shortcuts with Ctrl, Alt, or Meta are left alone.
+    for (const modifier of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
+      const event = createEvent.keyDown(group, { key: "a", ...modifier });
+      fireEvent(group, event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(karnataka);
+    }
+
+    // Space is left alone so it can still activate the focused button.
+    const space = createEvent.keyDown(group, { key: " " });
+    fireEvent(group, space);
+    expect(space.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(karnataka);
+
+    // Selecting a state keeps that state as the single tab stop.
+    fireEvent.click(kerala);
+    expect(kerala.getAttribute("aria-pressed")).toBe("true");
+    expect(buttons.filter((b) => b.tabIndex === 0)).toEqual([kerala]);
+  });
+
+  it("leaves non-state choice groups as ordinary tab stops", () => {
+    render(<Questionnaire />);
+    for (const value of ["67", "1000", "0"]) {
+      fireEvent.change(screen.getByRole("textbox"), { target: { value } });
+      fireEvent.click(screen.getByText("Next"));
+    }
+    const ration = screen.getByRole("group", { name: "Do you have a ration card?" });
+    for (const button of within(ration).getAllByRole("button")) {
+      expect(button.getAttribute("tabindex")).toBeNull();
+    }
   });
 });
 

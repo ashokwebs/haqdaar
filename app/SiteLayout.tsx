@@ -236,13 +236,15 @@ export default function SiteLayout({
         />
         {/*
           A script file can fail to arrive on a weak connection. Then React never starts, and the
-          first question looks normal but does nothing. React removes this message when it starts.
+          first question looks normal but does nothing. On a slow connection a file can also hang
+          without failing, so `load` never fires. React removes this message when it starts.
         */}
         <script
           dangerouslySetInnerHTML={{
             __html:
-              "addEventListener('load',function(){setTimeout(function(){" +
-              "var m=document.getElementById('not-loaded');if(m)m.hidden=false},5000)})",
+              "(function(){function s(){var m=document.getElementById('not-loaded');if(m)m.hidden=false}" +
+              "var t=setTimeout(s,60000);" +
+              "addEventListener('load',function(){clearTimeout(t);setTimeout(s,5000)})})()",
           }}
         />
       </head>

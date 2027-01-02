@@ -91,7 +91,9 @@ export default function Question({
   langCode,
 }: QuestionProps) {
   const pct = Math.round((step / stepTotal) * 100);
-  const previousStep = useRef(step);
+  // The first question leaves the focus alone. A page that opens on a later one is somebody
+  // coming back from the results.
+  const previousStep = useRef(1);
   const heading = useRef<HTMLHeadingElement>(null);
   const controls = useRef<HTMLDivElement>(null);
 

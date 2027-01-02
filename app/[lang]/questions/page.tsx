@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Question from "@/components/Question";
 import { t, type MessageKey } from "@/content/i18n";
@@ -9,7 +9,7 @@ import { parseNumberText, plainNumberText } from "@/lib/numberText";
 import type { Answers } from "@/lib/answers";
 import { NUMBER_RANGES } from "@/lib/numberRanges";
 import { INDIAN_STATES } from "@/lib/states";
-import { setPendingResults } from "@/lib/resultsStore";
+import { finishedAnswers, keepFinishedAnswers, setPendingResults } from "@/lib/resultsStore";
 import { loadSchemeText } from "@/content/schemes";
 
 type PartialAnswers = Partial<Answers>;
@@ -117,9 +117,28 @@ function nextVisibleIndex(from: number, answers: PartialAnswers): number | null 
   return null;
 }
 
+/** The answers and the question to show when someone comes back from the results, if they did. */
+function answersOnReturn() {
+  const finished = finishedAnswers();
+  if (!finished) return null; // Always the case on the server and after a reload.
+  const stepIndex = finished.visited[window.history.state?.haqdaarStep - 1];
+  return stepIndex === undefined ? null : { ...finished, stepIndex };
+}
+
 /** `!` because `.pop:hover` sets a border that is too faint for an outline. */
 const CHOICE_BUTTON_CLASS =
   "pop flex min-h-[3.75rem] w-full items-center justify-between gap-2 rounded-[var(--radius-lg)] border border-border-control bg-surface px-2 py-4 text-start text-xl text-text shadow-[var(--shadow-sm)] hover:border-accent! sm:gap-3 sm:px-5 data-[selected=true]:border-accent data-[selected=true]:bg-accent-soft data-[selected=true]:font-semibold data-[selected=true]:text-text data-[selected=true]:shadow-[var(--shadow-pop)]";
+
+/**
+ * Opens a list that is longer than its box at the chosen answer. Someone who comes back to the
+ * question would otherwise see only the first few states and think that theirs is gone.
+ */
+function showChosen(list: HTMLDivElement | null) {
+  const chosen = list?.querySelector("[aria-pressed=true]")?.getBoundingClientRect();
+  if (!list || !chosen) return;
+  const box = list.getBoundingClientRect();
+  list.scrollTop += chosen.top - box.top - (box.height - chosen.height) / 2;
+}
 
 /** A radio-style group of large tap targets. Selecting an option advances immediately —
  * for a one-question-per-screen flow, the tapped option is the one big action for that
@@ -129,27 +148,92 @@ function ChoiceButtons({
   optionsLang,
   selected,
   onSelect,
+  rovingTabIndex = false,
 }: {
   options: { value: string; label: string }[];
   /** Set when the labels are not in the page's language, so a screen reader changes its voice. */
   optionsLang?: string;
   selected: string | undefined;
   onSelect: (value: string) => void;
+  /** Keeps a long list (such as the 36 states) to one Tab stop with arrows, Home, End and letters. */
+  rovingTabIndex?: boolean;
 }) {
+  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  const selectedIndex = options.findIndex((o) => o.value === selected);
+  const activeIndex =
+    focusedIndex !== null && focusedIndex < options.length
+      ? focusedIndex
+      : selectedIndex >= 0
+        ? selectedIndex
+        : 0;
+
+  function moveFocus(nextIndex: number) {
+    setFocusedIndex(nextIndex);
+    buttonRefs.current[nextIndex]?.focus();
+  }
+
+  function handleKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (!rovingTabIndex || options.length === 0) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+    const focusedNow = buttonRefs.current.indexOf(
+      document.activeElement as HTMLButtonElement | null,
+    );
+    const current = focusedNow >= 0 ? focusedNow : activeIndex;
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      moveFocus((current + 1) % options.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      moveFocus((current - 1 + options.length) % options.length);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      moveFocus(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      moveFocus(options.length - 1);
+    } else if (e.key.length === 1 && /\p{L}/u.test(e.key)) {
+      const letter = e.key.toLowerCase();
+      for (let offset = 1; offset <= options.length; offset++) {
+        const idx = (current + offset) % options.length;
+        if (options[idx].label.toLowerCase().startsWith(letter)) {
+          e.preventDefault();
+          moveFocus(idx);
+          break;
+        }
+      }
+    }
+  }
+
   return (
     <div
       className="flex flex-col gap-3"
       role="group"
       aria-labelledby="question-label"
       aria-describedby="question-example"
+      onKeyDown={rovingTabIndex ? handleKeyDown : undefined}
     >
-      {options.map((opt) => (
+      {options.map((opt, i) => (
         <button
           key={opt.value}
+          ref={
+            rovingTabIndex
+              ? (el) => {
+                  buttonRefs.current[i] = el;
+                }
+              : undefined
+          }
           type="button"
+          tabIndex={rovingTabIndex ? (i === activeIndex ? 0 : -1) : undefined}
           data-selected={opt.value === selected}
           aria-pressed={opt.value === selected}
-          onClick={() => onSelect(opt.value)}
+          onFocus={rovingTabIndex ? () => setFocusedIndex(i) : undefined}
+          onClick={() => {
+            if (rovingTabIndex) setFocusedIndex(i);
+            onSelect(opt.value);
+          }}
           className={CHOICE_BUTTON_CLASS}
         >
           <span lang={optionsLang}>{opt.label}</span>
@@ -258,8 +342,9 @@ export default function Questionnaire() {
   const langCode = language.code;
   const dir: "ltr" | "rtl" = language.rtl ? "rtl" : "ltr";
 
-  const [stepIndex, setStepIndex] = useState(0);
-  const [answers, setAnswers] = useState<PartialAnswers>({});
+  const [returned] = useState(answersOnReturn);
+  const [stepIndex, setStepIndex] = useState(returned?.stepIndex ?? 0);
+  const [answers, setAnswers] = useState<PartialAnswers>(returned?.answers ?? {});
   /**
    * The text currently typed into a numeric step, or `null` for "nothing typed on this
    * step yet". The null is load-bearing: with a plain `""` and a falsy check, backspacing
@@ -273,7 +358,7 @@ export default function Questionnaire() {
 
   // History holds only the number shown in the progress bar. Keep the mapping to
   // actual questions here, since the percentage question can be skipped.
-  const [visited, setVisited] = useState([0]);
+  const [visited, setVisited] = useState(returned?.visited ?? [0]);
   const rewound = useRef(false);
 
   useEffect(() => {
@@ -281,9 +366,10 @@ export default function Questionnaire() {
     const previous = window.history.scrollRestoration;
     window.history.scrollRestoration = "manual";
 
-    // Reloading or returning from results starts with no answers, back at question one.
+    // Without the answers, after a reload for example, go back to question one.
+    if (!returned) keepFinishedAnswers(null);
     const step = window.history.state?.haqdaarStep;
-    if (!rewound.current && Number.isInteger(step) && step > 1 && step <= STEP_IDS.length) {
+    if (!returned && !rewound.current && Number.isInteger(step) && step > 1 && step <= STEP_IDS.length) {
       // History moves asynchronously. Replaying this effect must not go back twice.
       rewound.current = true;
       window.history.go(1 - step);
@@ -291,7 +377,7 @@ export default function Questionnaire() {
     return () => {
       window.history.scrollRestoration = previous;
     };
-  }, []);
+  }, [returned]);
 
   useEffect(() => {
     function restoreQuestion(event: PopStateEvent) {
@@ -342,6 +428,7 @@ export default function Questionnaire() {
       const { AnswersSchema, resultsFor } = await loadRules();
       const checked = AnswersSchema.parse(finalAnswers);
       setPendingResults({ results: await resultsFor(checked, langCode), langCode });
+      keepFinishedAnswers({ answers: finalAnswers, visited });
       router.push(`/${langCode}/results/`);
     } catch {
       setSubmitting(false);
@@ -556,10 +643,12 @@ export default function Questionnaire() {
             },
           }}
         >
-          <div className="flex max-h-[55vh] scroll-p-1 flex-col gap-3 overflow-y-auto p-1">
+          <div ref={showChosen} className="flex max-h-[55vh] scroll-p-1 flex-col gap-3 overflow-y-auto p-1">
             <ChoiceButtons
+              key="stateCode"
               options={INDIAN_STATES.map((s) => ({ value: s.code, label: s.name }))}
               optionsLang="en-IN"
+              rovingTabIndex
               selected={answers.stateCode}
               onSelect={(value) => {
                 setAnswers((prev) => ({ ...prev, stateCode: value }));

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  act,
   render,
   screen,
   createEvent,
@@ -24,13 +25,14 @@ afterEach(() => {
   prefetch.mockClear();
   vi.restoreAllMocks();
   takePendingResults();
+  keepFinishedAnswers(null);
   langRef.current = "en-IN";
 });
 
 import MainContent from "@/components/MainContent";
 import Questionnaire from "@/app/[lang]/questions/page";
 import { AnswersSchema } from "@/lib/answers";
-import { takePendingResults } from "@/lib/resultsStore";
+import { finishedAnswers, keepFinishedAnswers, takePendingResults } from "@/lib/resultsStore";
 import { resultsFor } from "@/lib/explain/results";
 import { SCHEME_TRANSLATIONS } from "@/content/schemes";
 import { t } from "@/content/i18n";
@@ -271,6 +273,106 @@ describe("questionnaire branching", () => {
   });
 });
 
+describe("coming back from the results", () => {
+  /** Answers everything and moves to a results page, as the router does. Returns the number of steps. */
+  async function goToResults(disabilityPercent?: string) {
+    const { unmount } = render(<Questionnaire />);
+    answerLeadingNumericSteps();
+    if (disabilityPercent) {
+      fireEvent.click(screen.getByText("Yes"));
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: disabilityPercent } });
+      fireEvent.click(screen.getByText("Next"));
+    } else {
+      fireEvent.click(screen.getByText("No"));
+    }
+    fireEvent.click(screen.getByText("No"));
+    fireEvent.click(screen.getByText("Karnataka"));
+    fireEvent.click(screen.getByText("Show what I can get"));
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    push.mockClear();
+    const steps: number = history.state.haqdaarStep;
+    unmount();
+    history.pushState({ results: true }, "");
+    return steps;
+  }
+
+  async function goInHistory(by: number, step: number) {
+    history.go(by);
+    await waitFor(() => expect(history.state).toEqual({ haqdaarStep: step }));
+  }
+
+  it.each([undefined, "40"])(
+    "opens the last question with every answer still there (disability percentage: %s)",
+    async (percent) => {
+      const address = location.href;
+      const steps = await goToResults(percent);
+      await goInHistory(-1, steps);
+      const go = vi.spyOn(history, "go");
+      render(<Questionnaire />, { reactStrictMode: true });
+
+      expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(String(steps));
+      expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+      expect(screen.getByRole("button", { pressed: true }).textContent).toContain("Karnataka");
+      await goBack();
+      expect(screen.getByRole("button", { pressed: true }).textContent).toContain("No");
+      await goBack();
+      if (percent) {
+        expect(screen.getByRole("textbox")).toHaveProperty("value", percent);
+        await goBack();
+      }
+      expect(screen.getByRole("button", { pressed: true }).textContent).toContain(percent ? "Yes" : "No");
+      expect(go).not.toHaveBeenCalled();
+      expect(location.href).toBe(address);
+      expect(localStorage.length + sessionStorage.length).toBe(0);
+    },
+  );
+
+  it("opens the question chosen from the browser's list of earlier pages", async () => {
+    await goToResults();
+    await goInHistory(-4, 5);
+    render(<Questionnaire />);
+    expect(screen.getByRole("button", { pressed: true }).textContent).toContain("Widowed");
+  });
+
+  it("works out new results after one answer is changed", async () => {
+    const steps = await goToResults();
+    takePendingResults();
+    await goInHistory(-1, steps);
+    render(<Questionnaire />);
+    fireEvent.click(screen.getByText("Bihar"));
+    fireEvent.click(screen.getByText("Show what I can get"));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/en-IN/results/"));
+    expect(takePendingResults()?.results.length).toBeGreaterThan(0);
+    expect(finishedAnswers()?.answers).toMatchObject({ ageYears: 67, maritalStatus: "widowed", stateCode: "BR" });
+  });
+
+  it("begins empty after Start again, and forgets the answers for a later Back too", async () => {
+    const steps = await goToResults();
+    history.pushState({ startAgain: true }, "");
+    const { unmount } = render(<Questionnaire />);
+    expect(screen.getByLabelText("How old are you?")).toHaveProperty("value", "");
+    expect(finishedAnswers()).toBeNull();
+    unmount();
+
+    await goInHistory(-2, steps);
+    render(<Questionnaire />);
+    await waitFor(() => expect(history.state).toEqual({ haqdaarStep: 1 }));
+    expect(screen.getByLabelText("How old are you?")).toHaveProperty("value", "");
+  });
+
+  it("opens the list of states at the chosen one", async () => {
+    const steps = await goToResults();
+    await goInHistory(-1, steps);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const chosen = this.getAttribute("aria-pressed") === "true";
+      return (chosen ? { top: 1500, height: 60 } : { top: 200, height: 400 }) as DOMRect;
+    });
+    render(<Questionnaire />);
+    const list = screen.getByText("Karnataka").closest("[role=group]")?.parentElement;
+    expect(list?.scrollTop).toBe(1130); // The chosen state is in the middle of the box.
+  });
+});
+
 describe("accessible choice answers", () => {
   it("ties the hint text to the answer group on every button question", () => {
     render(<Questionnaire />);
@@ -350,12 +452,12 @@ describe("accessible choice answers", () => {
     const state = screen.getByRole("button", { name: "Kerala" });
     state.scrollIntoView = vi.fn();
     fireEvent.mouseDown(state);
-    state.focus();
+    act(() => state.focus());
     expect(state.scrollIntoView).not.toHaveBeenCalled();
     state.blur();
 
     fireEvent.keyDown(document, { key: "Tab" });
-    state.focus();
+    act(() => state.focus());
     expect(state.scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: "nearest" }));
     expect(state.getAttribute("aria-pressed")).toBe("false");
   });
@@ -390,7 +492,7 @@ describe("accessible choice answers", () => {
     bounds.mockReturnValue(new DOMRect(0, window.innerHeight - 2, 300, 56));
     for (const name of ["Karnataka", "Kerala"]) {
       const state = screen.getByRole("button", { name });
-      state.focus();
+      act(() => state.focus());
       fireEvent.click(state);
       expect(scroll).toHaveBeenCalledWith({ block: "nearest", behavior: "instant" });
       expect(document.activeElement).toBe(state);
@@ -419,6 +521,83 @@ describe("accessible choice answers", () => {
     expect(state.getByRole("button", { name: "Karnataka", pressed: false })).toBeDefined();
     expect(state.getByRole("button", { name: "Kerala", pressed: true })).toBeDefined();
     expect(state.getAllByRole("button", { pressed: true })).toHaveLength(1);
+  });
+
+  it("keeps the state list to one tab stop and moves with arrows, Home, End, and letters", () => {
+    render(<Questionnaire />);
+    answerLeadingNumericSteps();
+    fireEvent.click(screen.getByText("No"));
+    fireEvent.click(screen.getByText("No"));
+
+    const group = screen.getByRole("group", { name: "Which state do you live in?" });
+    const buttons = within(group).getAllByRole("button");
+    expect(buttons).toHaveLength(INDIAN_STATES.length);
+    expect(buttons.filter((b) => b.tabIndex === 0)).toEqual([buttons[0]]);
+    expect(buttons.filter((b) => b.tabIndex === -1)).toHaveLength(INDIAN_STATES.length - 1);
+
+    // Arrow navigation moves focus and the roving tab stop without selecting.
+    act(() => buttons[0].focus());
+    fireEvent.keyDown(group, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(buttons[1]);
+    expect(buttons[1].tabIndex).toBe(0);
+    expect(buttons[0].tabIndex).toBe(-1);
+    expect(buttons[1].getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.keyDown(group, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(buttons[0]);
+    fireEvent.keyDown(group, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(buttons[buttons.length - 1]);
+    fireEvent.keyDown(group, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(buttons[0]);
+
+    // Home and End jump to the edges.
+    fireEvent.keyDown(group, { key: "End" });
+    expect(document.activeElement).toBe(buttons[buttons.length - 1]);
+    fireEvent.keyDown(group, { key: "Home" });
+    expect(document.activeElement).toBe(buttons[0]);
+
+    // Letters jump to the next matching state and wrap around.
+    const karnataka = within(group).getByRole("button", { name: "Karnataka" });
+    const kerala = within(group).getByRole("button", { name: "Kerala" });
+    fireEvent.keyDown(group, { key: "k" });
+    expect(document.activeElement).toBe(karnataka);
+    fireEvent.keyDown(group, { key: "K" });
+    expect(document.activeElement).toBe(kerala);
+    fireEvent.keyDown(group, { key: "k" });
+    expect(document.activeElement).toBe(karnataka);
+    expect(karnataka.tabIndex).toBe(0);
+    expect(within(group).queryByRole("button", { pressed: true })).toBeNull();
+
+    // Browser shortcuts with Ctrl, Alt, or Meta are left alone.
+    for (const modifier of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }]) {
+      const event = createEvent.keyDown(group, { key: "a", ...modifier });
+      fireEvent(group, event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(karnataka);
+    }
+
+    // Space is left alone so it can still activate the focused button.
+    const space = createEvent.keyDown(group, { key: " " });
+    fireEvent(group, space);
+    expect(space.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(karnataka);
+
+    // Selecting a state keeps that state as the single tab stop.
+    fireEvent.click(kerala);
+    expect(kerala.getAttribute("aria-pressed")).toBe("true");
+    expect(buttons.filter((b) => b.tabIndex === 0)).toEqual([kerala]);
+  });
+
+  it("leaves non-state choice groups as ordinary tab stops", () => {
+    render(<Questionnaire />);
+    for (const value of ["67", "1000", "0"]) {
+      fireEvent.change(screen.getByRole("textbox"), { target: { value } });
+      fireEvent.click(screen.getByText("Next"));
+    }
+    const ration = screen.getByRole("group", { name: "Do you have a ration card?" });
+    for (const button of within(ration).getAllByRole("button")) {
+      expect(button.getAttribute("tabindex")).toBeNull();
+    }
   });
 });
 

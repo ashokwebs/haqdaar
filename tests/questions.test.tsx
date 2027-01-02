@@ -25,12 +25,13 @@ afterEach(() => {
   prefetch.mockClear();
   vi.restoreAllMocks();
   takePendingResults();
+  keepFinishedAnswers(null);
   langRef.current = "en-IN";
 });
 
 import MainContent from "@/components/MainContent";
 import Questionnaire from "@/app/[lang]/questions/page";
-import { takePendingResults } from "@/lib/resultsStore";
+import { finishedAnswers, keepFinishedAnswers, takePendingResults } from "@/lib/resultsStore";
 import { resultsFor } from "@/lib/explain/results";
 import { SCHEME_TRANSLATIONS } from "@/content/schemes";
 import { t } from "@/content/i18n";
@@ -254,6 +255,106 @@ describe("questionnaire branching", () => {
     fireEvent.click(screen.getByText("Show what I can get"));
     await waitFor(() => expect(push).toHaveBeenCalledWith("/en-IN/results/"));
     expect(screen.queryByText(message)).toBeNull();
+  });
+});
+
+describe("coming back from the results", () => {
+  /** Answers everything and moves to a results page, as the router does. Returns the number of steps. */
+  async function goToResults(disabilityPercent?: string) {
+    const { unmount } = render(<Questionnaire />);
+    answerLeadingNumericSteps();
+    if (disabilityPercent) {
+      fireEvent.click(screen.getByText("Yes"));
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: disabilityPercent } });
+      fireEvent.click(screen.getByText("Next"));
+    } else {
+      fireEvent.click(screen.getByText("No"));
+    }
+    fireEvent.click(screen.getByText("No"));
+    fireEvent.click(screen.getByText("Karnataka"));
+    fireEvent.click(screen.getByText("Show what I can get"));
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    push.mockClear();
+    const steps: number = history.state.haqdaarStep;
+    unmount();
+    history.pushState({ results: true }, "");
+    return steps;
+  }
+
+  async function goInHistory(by: number, step: number) {
+    history.go(by);
+    await waitFor(() => expect(history.state).toEqual({ haqdaarStep: step }));
+  }
+
+  it.each([undefined, "40"])(
+    "opens the last question with every answer still there (disability percentage: %s)",
+    async (percent) => {
+      const address = location.href;
+      const steps = await goToResults(percent);
+      await goInHistory(-1, steps);
+      const go = vi.spyOn(history, "go");
+      render(<Questionnaire />, { reactStrictMode: true });
+
+      expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(String(steps));
+      expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+      expect(screen.getByRole("button", { pressed: true }).textContent).toContain("Karnataka");
+      await goBack();
+      expect(screen.getByRole("button", { pressed: true }).textContent).toContain("No");
+      await goBack();
+      if (percent) {
+        expect(screen.getByRole("textbox")).toHaveProperty("value", percent);
+        await goBack();
+      }
+      expect(screen.getByRole("button", { pressed: true }).textContent).toContain(percent ? "Yes" : "No");
+      expect(go).not.toHaveBeenCalled();
+      expect(location.href).toBe(address);
+      expect(localStorage.length + sessionStorage.length).toBe(0);
+    },
+  );
+
+  it("opens the question chosen from the browser's list of earlier pages", async () => {
+    await goToResults();
+    await goInHistory(-4, 5);
+    render(<Questionnaire />);
+    expect(screen.getByRole("button", { pressed: true }).textContent).toContain("Widowed");
+  });
+
+  it("works out new results after one answer is changed", async () => {
+    const steps = await goToResults();
+    takePendingResults();
+    await goInHistory(-1, steps);
+    render(<Questionnaire />);
+    fireEvent.click(screen.getByText("Bihar"));
+    fireEvent.click(screen.getByText("Show what I can get"));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/en-IN/results/"));
+    expect(takePendingResults()?.results.length).toBeGreaterThan(0);
+    expect(finishedAnswers()?.answers).toMatchObject({ ageYears: 67, maritalStatus: "widowed", stateCode: "BR" });
+  });
+
+  it("begins empty after Start again, and forgets the answers for a later Back too", async () => {
+    const steps = await goToResults();
+    history.pushState({ startAgain: true }, "");
+    const { unmount } = render(<Questionnaire />);
+    expect(screen.getByLabelText("How old are you?")).toHaveProperty("value", "");
+    expect(finishedAnswers()).toBeNull();
+    unmount();
+
+    await goInHistory(-2, steps);
+    render(<Questionnaire />);
+    await waitFor(() => expect(history.state).toEqual({ haqdaarStep: 1 }));
+    expect(screen.getByLabelText("How old are you?")).toHaveProperty("value", "");
+  });
+
+  it("opens the list of states at the chosen one", async () => {
+    const steps = await goToResults();
+    await goInHistory(-1, steps);
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const chosen = this.getAttribute("aria-pressed") === "true";
+      return (chosen ? { top: 1500, height: 60 } : { top: 200, height: 400 }) as DOMRect;
+    });
+    render(<Questionnaire />);
+    const list = screen.getByText("Karnataka").closest("[role=group]")?.parentElement;
+    expect(list?.scrollTop).toBe(1130); // The chosen state is in the middle of the box.
   });
 });
 

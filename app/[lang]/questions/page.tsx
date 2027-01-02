@@ -8,7 +8,7 @@ import { getLanguage } from "@/lib/languages";
 import { parseNumberText, plainNumberText } from "@/lib/numberText";
 import { AnswersSchema, NUMBER_RANGES, type Answers } from "@/lib/answers";
 import { INDIAN_STATES } from "@/lib/states";
-import { setPendingResults } from "@/lib/resultsStore";
+import { finishedAnswers, keepFinishedAnswers, setPendingResults } from "@/lib/resultsStore";
 import { loadSchemeText } from "@/content/schemes";
 
 type PartialAnswers = Partial<Answers>;
@@ -120,9 +120,28 @@ function nextVisibleIndex(from: number, answers: PartialAnswers): number | null 
   return null;
 }
 
+/** The answers and the question to show when someone comes back from the results, if they did. */
+function answersOnReturn() {
+  const finished = finishedAnswers();
+  if (!finished) return null; // Always the case on the server and after a reload.
+  const stepIndex = finished.visited[window.history.state?.haqdaarStep - 1];
+  return stepIndex === undefined ? null : { ...finished, stepIndex };
+}
+
 /** `!` because `.pop:hover` sets a border that is too faint for an outline. */
 const CHOICE_BUTTON_CLASS =
   "pop flex min-h-[3.75rem] w-full items-center justify-between gap-2 rounded-[var(--radius-lg)] border border-border-control bg-surface px-2 py-4 text-start text-xl text-text shadow-[var(--shadow-sm)] hover:border-accent! sm:gap-3 sm:px-5 data-[selected=true]:border-accent data-[selected=true]:bg-accent-soft data-[selected=true]:font-semibold data-[selected=true]:text-text data-[selected=true]:shadow-[var(--shadow-pop)]";
+
+/**
+ * Opens a list that is longer than its box at the chosen answer. Someone who comes back to the
+ * question would otherwise see only the first few states and think that theirs is gone.
+ */
+function showChosen(list: HTMLDivElement | null) {
+  const chosen = list?.querySelector("[aria-pressed=true]")?.getBoundingClientRect();
+  if (!list || !chosen) return;
+  const box = list.getBoundingClientRect();
+  list.scrollTop += chosen.top - box.top - (box.height - chosen.height) / 2;
+}
 
 /** A radio-style group of large tap targets. Selecting an option advances immediately —
  * for a one-question-per-screen flow, the tapped option is the one big action for that
@@ -326,8 +345,9 @@ export default function Questionnaire() {
   const langCode = language.code;
   const dir: "ltr" | "rtl" = language.rtl ? "rtl" : "ltr";
 
-  const [stepIndex, setStepIndex] = useState(0);
-  const [answers, setAnswers] = useState<PartialAnswers>({});
+  const [returned] = useState(answersOnReturn);
+  const [stepIndex, setStepIndex] = useState(returned?.stepIndex ?? 0);
+  const [answers, setAnswers] = useState<PartialAnswers>(returned?.answers ?? {});
   /**
    * The text currently typed into a numeric step, or `null` for "nothing typed on this
    * step yet". The null is load-bearing: with a plain `""` and a falsy check, backspacing
@@ -341,7 +361,7 @@ export default function Questionnaire() {
 
   // History holds only the number shown in the progress bar. Keep the mapping to
   // actual questions here, since the percentage question can be skipped.
-  const [visited, setVisited] = useState([0]);
+  const [visited, setVisited] = useState(returned?.visited ?? [0]);
   const rewound = useRef(false);
 
   useEffect(() => {
@@ -349,9 +369,10 @@ export default function Questionnaire() {
     const previous = window.history.scrollRestoration;
     window.history.scrollRestoration = "manual";
 
-    // Reloading or returning from results starts with no answers, back at question one.
+    // Without the answers, after a reload for example, go back to question one.
+    if (!returned) keepFinishedAnswers(null);
     const step = window.history.state?.haqdaarStep;
-    if (!rewound.current && Number.isInteger(step) && step > 1 && step <= STEP_IDS.length) {
+    if (!returned && !rewound.current && Number.isInteger(step) && step > 1 && step <= STEP_IDS.length) {
       // History moves asynchronously. Replaying this effect must not go back twice.
       rewound.current = true;
       window.history.go(1 - step);
@@ -359,7 +380,7 @@ export default function Questionnaire() {
     return () => {
       window.history.scrollRestoration = previous;
     };
-  }, []);
+  }, [returned]);
 
   useEffect(() => {
     function restoreQuestion(event: PopStateEvent) {
@@ -414,6 +435,7 @@ export default function Questionnaire() {
       }
       const { resultsFor } = await loadRules();
       setPendingResults({ results: await resultsFor(parsed.data, langCode), langCode });
+      keepFinishedAnswers({ answers: finalAnswers, visited });
       router.push(`/${langCode}/results/`);
     } catch {
       setSubmitting(false);
@@ -627,7 +649,7 @@ export default function Questionnaire() {
             },
           }}
         >
-          <div className="flex max-h-[55vh] scroll-p-1 flex-col gap-3 overflow-y-auto p-1">
+          <div ref={showChosen} className="flex max-h-[55vh] scroll-p-1 flex-col gap-3 overflow-y-auto p-1">
             <ChoiceButtons
               key="stateCode"
               options={INDIAN_STATES.map((s) => ({ value: s.code, label: s.name }))}

@@ -8,7 +8,8 @@ the rules and the wording of the results all run in the person's own browser.
 Answers live only in the memory of the open page. When the last question is answered,
 [`lib/explain/results.ts`](../lib/explain/results.ts) works out the results on the device.
 [`lib/resultsStore.ts`](../lib/resultsStore.ts) then holds those results in memory until the
-results screen reads them, once.
+results screen reads them, once. It also holds the answers, so that Back on the results page opens
+the last question with everything filled in. A reload, a new visit or "Start again" clears them.
 
 Refreshing the results page, or opening it without having just answered the questions, shows a
 screen that sends the person back to start again. It never shows a blank "you qualify for nothing"
